@@ -4549,15 +4549,20 @@ function PrintableLabRequest({ lab, patient, clinicInfo, provider }) {
   const issueDate = new Date(lab.date || Date.now());
   const checkedSet = new Set(lab.tests);
   const detailMap = Object.fromEntries((lab.details || []).map((d) => [d.label, d.detail]));
-  // One combined list split into two equal columns so rows line up across the page, and
-  // the rows are then spread evenly down the available height (see printStylesLabA6.checklistWrap).
+  // Prints only what was actually ordered (no empty boxes to tick). The page size, header,
+  // patient lines and signature are unchanged. A short order gets one larger column; a longer
+  // one steps down to two columns and smaller type so it still fits the same page.
   const items = [
-    ...LAB_TEST_CHECKLIST.map((t) => ({ key: t, checked: checkedSet.has(t), text: t })),
-    ...LAB_TEST_WITH_DETAIL.map((label) => ({ key: label, checked: detailChecked(detailMap, label), text: `${label}: ${detailMap[label] || "_____"}` })),
+    ...LAB_TEST_CHECKLIST.filter((t) => checkedSet.has(t)),
+    ...LAB_TEST_WITH_DETAIL.filter((label) => detailChecked(detailMap, label)).map((label) => {
+      const detail = (detailMap[label] || "").trim();
+      if (label === "Others") return detail || "Others";
+      return detail ? `${label}: ${detail}` : label;
+    }),
   ];
-  const half = Math.ceil(items.length / 2);
-  const colA = items.slice(0, half);
-  const colB = items.slice(half);
+  const tier = getLabListTier(items.length);
+  const perCol = tier.cols === 1 ? items.length : Math.ceil(items.length / 2);
+  const listCols = tier.cols === 1 ? [items] : [items.slice(0, perCol), items.slice(perCol)];
 
   return (
     <div style={printStylesLabA6.page}>
@@ -4585,11 +4590,11 @@ function PrintableLabRequest({ lab, patient, clinicInfo, provider }) {
         <b>Age/Sex:</b> {age !== null ? `${age}` : ""}{age !== null && patient.sex ? " / " : ""}{(patient.sex || "").slice(0, 1)}
       </div>
 
-      <div style={printStylesLabA6.checklistWrap}>
-        {[colA, colB].map((col, ci) => (
-          <div key={ci} style={printStylesLabA6.checklistCol}>
-            {col.map((it) => (
-              <div key={it.key} style={printStylesLabA6.checkRow}>{it.checked ? "☑" : "☐"} {it.text}</div>
+      <div style={printStylesLabA6.listWrap}>
+        {listCols.map((col, ci) => (
+          <div key={ci} style={{ ...printStylesLabA6.listCol, fontSize: tier.font, lineHeight: tier.line, gap: tier.gap }}>
+            {col.map((text, i) => (
+              <div key={i} style={printStylesLabA6.listRow}>• {text}</div>
             ))}
           </div>
         ))}
@@ -4611,6 +4616,13 @@ function PrintableLabRequest({ lab, patient, clinicInfo, provider }) {
 }
 function detailChecked(detailMap, label) {
   return Object.prototype.hasOwnProperty.call(detailMap, label);
+}
+// Picks the type size and column count for the printed order from how many items were ordered.
+function getLabListTier(n) {
+  if (n <= 12) return { cols: 1, font: 15, line: 1.25, gap: 5 };
+  if (n <= 24) return { cols: 2, font: 13, line: 1.2, gap: 4 };
+  if (n <= 36) return { cols: 2, font: 11.5, line: 1.2, gap: 2 };
+  return { cols: 2, font: 11, line: 1.2, gap: 0 };
 }
 
 /* ---------------- Medications (editable, shared across the clinic) ---------------- */
@@ -6270,6 +6282,9 @@ const printStylesLabA6 = {
   checklistWrap: { display: "flex", gap: 10, marginTop: 10, flex: 1, minHeight: 0 },
   checklistCol: { flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", fontSize: 11.5, lineHeight: 1.2, minWidth: 0 },
   checkRow: { whiteSpace: "nowrap" },
+  listWrap: { display: "flex", gap: 10, marginTop: 10, flex: 1, minHeight: 0 },
+  listCol: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0 },
+  listRow: { paddingLeft: "0.9em", textIndent: "-0.9em", overflowWrap: "anywhere" },
   signatureBlock: { textAlign: "center", minWidth: 120 },
   signatureLine: { borderTop: "1.5px solid #333", paddingTop: 3, fontSize: 12, fontWeight: 600 },
 };
