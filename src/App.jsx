@@ -320,6 +320,57 @@ function calcAge(dobStr) {
   return age;
 }
 
+// ---- Duplicate patient detection ----
+function normNameTokens(name) {
+  return String(name || "")
+    .toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\b(jr|sr|ii|iii)\b\.?/g, " ")
+    .replace(/[^a-z\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort();
+}
+function editDistanceAtMost1(a, b) {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+// Returns [{ patient, level: "exact" | "possible", reason }]
+function findDuplicatePatients(patients, { name, dob }, excludeId) {
+  const tokens = normNameTokens(name);
+  if (tokens.length === 0) return [];
+  const joined = tokens.join(" ");
+  const age = calcAge(dob);
+  const out = [];
+  for (const p of patients || []) {
+    if (excludeId && p.id === excludeId) continue;
+    const pt = normNameTokens(p.name);
+    if (pt.length === 0) continue;
+    const sameName = pt.join(" ") === joined;
+    const similarName = !sameName && pt.length === tokens.length && pt.join(" ").length > 3 && editDistanceAtMost1(pt.join(" "), joined);
+    if (!sameName && !similarName) continue;
+    const bothDob = !!dob && !!p.dob;
+    const sameDob = bothDob && dob === p.dob;
+    const pAge = calcAge(p.dob);
+    const sameAge = !bothDob && age !== null && pAge !== null && age === pAge;
+    if (sameName && sameDob) out.push({ patient: p, level: "exact", reason: "Same name and date of birth" });
+    else if (sameName && sameAge) out.push({ patient: p, level: "exact", reason: "Same name and age" });
+    else if (sameName && !bothDob && (age === null || pAge === null)) out.push({ patient: p, level: "possible", reason: "Same name (date of birth missing on one chart)" });
+    else if (similarName && sameDob) out.push({ patient: p, level: "possible", reason: "Similar spelling and same date of birth" });
+    else if (similarName && sameAge) out.push({ patient: p, level: "possible", reason: "Similar spelling and same age" });
+  }
+  return out.sort((x, y) => (x.level === y.level ? 0 : x.level === "exact" ? -1 : 1));
+}
+
 function fmtDate(d) {
   if (!d) return "—";
   const dt = new Date(d);
@@ -1195,6 +1246,11 @@ export default function ClinicEMR() {
   }, []);
 
   async function handleApproveRegistration(registration) {
+    const dupes = findDuplicatePatients(data.patients, { name: registration.name, dob: registration.dob });
+    if (dupes.length > 0) {
+      const list = dupes.slice(0, 3).map((d) => `• ${d.patient.name} (${d.patient.dob || "no DOB"}) — ${d.reason}`).join("\n");
+      if (!window.confirm(`Possible duplicate patient:\n${list}\n\nCreate a NEW chart anyway?\n(Cancel, then book the appointment on the existing chart.)`)) return false;
+    }
     const newPatientId = await approveRegistration(registration, myProfile.name);
     if (!newPatientId) return false;
     const newPatient = {
@@ -2332,7 +2388,11 @@ function PatientsList({ data, persist, showToast, currentUser, onOpenPatient }) 
 
       {showForm && (
         <Modal onClose={() => setShowForm(false)} title="Add patient">
-          <PatientForm onSubmit={addPatient} />
+          <PatientForm
+            onSubmit={addPatient}
+            patients={data.patients}
+            onOpenExisting={(id) => { setShowForm(false); onOpenPatient(id); }}
+          />
         </Modal>
       )}
       {showMerge && (
@@ -2417,7 +2477,7 @@ function MergePatientsModal({ patients, onMerge, onClose }) {
   );
 }
 
-function PatientForm({ onSubmit, initial, submitLabel = "Save patient" }) {
+function PatientForm({ onSubmit, initial, submitLabel = "Save patient", patients, excludeId, onOpenExisting }) {
   const [name, setName] = useState(initial?.name || "");
   const [dob, setDob] = useState(initial?.dob || "");
   const [sex, setSex] = useState(initial?.sex || "Female");
@@ -2428,6 +2488,11 @@ function PatientForm({ onSubmit, initial, submitLabel = "Save patient" }) {
 
   const age = calcAge(dob);
   const isPeds = age !== null && age < 18;
+  const [dupAck, setDupAck] = useState(false);
+  const dupes = patients ? findDuplicatePatients(patients, { name, dob }, excludeId) : [];
+  const dupKey = dupes.map((d) => d.patient.id).join(",");
+  useEffect(() => { setDupAck(false); }, [dupKey]);
+  const needsAck = dupes.length > 0 && !dupAck;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -2464,11 +2529,36 @@ function PatientForm({ onSubmit, initial, submitLabel = "Save patient" }) {
       <Field label="Known allergies">
         <input style={styles.input} value={allergies} onChange={(e) => setAllergies(e.target.value)} placeholder="None known, or list allergen(s)" />
       </Field>
+      {dupes.length > 0 && (
+        <div style={{ border: "1px solid #E0A33B", background: "#FFF6E3", borderRadius: 8, padding: 10, fontSize: 13, color: "#6B4A0B" }}>
+          <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+            <AlertTriangle size={14} /> Possible duplicate patient
+          </div>
+          {dupes.slice(0, 4).map((d) => (
+            <div key={d.patient.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0", borderTop: "1px solid #F0DDB0" }}>
+              <div style={{ flex: 1 }}>
+                <b>{d.patient.name}</b> · {d.patient.dob || "no DOB"}{calcAge(d.patient.dob) !== null ? ` (${calcAge(d.patient.dob)} yrs)` : ""} · {d.patient.id}
+                <div style={{ fontSize: 11, opacity: 0.85 }}>{d.level === "exact" ? "Likely the same person" : "Possible match"} — {d.reason}</div>
+              </div>
+              {onOpenExisting && (
+                <button type="button" style={{ ...styles.pill, cursor: "pointer", border: "1px solid #C98A1B" }} onClick={() => onOpenExisting(d.patient.id)}>
+                  Open chart
+                </button>
+              )}
+            </div>
+          ))}
+          <div style={{ fontSize: 12, marginTop: 6 }}>Check the existing chart first to avoid splitting a patient's records.</div>
+        </div>
+      )}
       <button
-        style={{ ...styles.primaryBtn, justifyContent: "center", marginTop: 6 }}
-        onClick={() => name.trim() && onSubmit({ name: name.trim(), dob, sex, contact, address, guardian, allergies })}
+        style={{ ...styles.primaryBtn, justifyContent: "center", marginTop: 6, ...(needsAck ? { background: "#B7791F" } : {}) }}
+        onClick={() => {
+          if (!name.trim()) return;
+          if (needsAck) { setDupAck(true); return; }
+          onSubmit({ name: name.trim(), dob, sex, contact, address, guardian, allergies });
+        }}
       >
-        <Check size={15} /> {submitLabel}
+        <Check size={15} /> {needsAck ? "This is a different person — continue" : submitLabel}
       </button>
     </div>
   );
@@ -2661,7 +2751,7 @@ function PatientDetail({ patient, data, persist, currentUser, showToast, clinicI
 
       {showEditPatient && (
         <Modal title="Edit patient info" onClose={() => setShowEditPatient(false)}>
-          <PatientForm initial={patient} onSubmit={updatePatientInfo} submitLabel="Save changes" />
+          <PatientForm initial={patient} onSubmit={updatePatientInfo} submitLabel="Save changes" patients={data.patients} excludeId={patient.id} />
         </Modal>
       )}
 
