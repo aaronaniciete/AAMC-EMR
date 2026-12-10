@@ -1472,6 +1472,7 @@ export default function ClinicEMR() {
               userRole={currentUser.role}
             />
           )}
+          {view === "blankforms" && <BlankFormsPage clinicInfo={clinicInfo} />}
           {view === "staff" && (
             <StaffDirectory
               staffList={staffList}
@@ -1746,6 +1747,7 @@ function Sidebar({ view, setView, currentUser, onSignOut, showToast, pendingCoun
     { key: "registrations", label: "Registrations", icon: Inbox, badge: pendingCount },
     { key: "medications", label: "Medications", icon: Pill },
     { key: "templates", label: "Rx Templates", icon: Layers },
+    { key: "blankforms", label: "Blank Forms", icon: ClipboardList },
     { key: "staff", label: "Staff", icon: UserRound },
   ];
   return (
@@ -3689,6 +3691,8 @@ function MedCertSection({ certs, onAddCertificate, patient, clinicInfo, provider
   const [reason, setReason] = useState("");
   const [assessment, setAssessment] = useState("");
   const [recommendation, setRecommendation] = useState("");
+  const [maintMeds, setMaintMeds] = useState("");
+  const [backDate, setBackDate] = useState("");
   const [printCert, setPrintCert] = useState(null);
   const [signingId, setSigningId] = useState(null);
 
@@ -3699,8 +3703,26 @@ function MedCertSection({ certs, onAddCertificate, patient, clinicInfo, provider
     setReason("");
     setAssessment(latestDiagnosis);
     setRecommendation("");
+    setMaintMeds("");
+    setBackDate("");
     setShowForm(true);
   }
+
+  // Recommendation templates: each chip appends one numbered line (skips exact repeats)
+  function addRecLine(text) {
+    setRecommendation((prev) => {
+      const lines = prev.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (lines.some((l) => l.replace(/^\d+\.\s*/, "").toLowerCase() === text.toLowerCase())) return prev;
+      return [...lines, `${lines.length + 1}. ${text}`].join("\n");
+    });
+  }
+  function addTupadTemplate() {
+    const meds = maintMeds.trim().replace(/[.\s]+$/, "");
+    if (meds) addRecLine(`Continue ${meds.replace(/,\s*(?=[^,]*$)/, " and ")}.`);
+    addRecLine("For Chem 12");
+    addRecLine("Fit to join TUPAD activities");
+  }
+  const recChip = { border: "1px solid #C9D3D0", background: "#fff", borderRadius: 8, padding: "5px 10px", fontSize: 12.5, cursor: "pointer", color: "#12312D" };
 
   function handlePrint(c) {
     setPrintCert(c);
@@ -3750,6 +3772,19 @@ function MedCertSection({ certs, onAddCertificate, patient, clinicInfo, provider
             </div>
           )}
           <Field label="Recommendation/s">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginBottom: 6 }}>
+              <span style={{ fontSize: 11.5, color: "#5B6B68" }}>Templates:</span>
+              <button type="button" style={recChip} onClick={() => addRecLine("Fit to work.")}>Fit to work</button>
+              <button type="button" style={recChip} onClick={() => backDate && addRecLine(`May go back to work on ${fmtDate(backDate)}.`)} title="Pick a date first">May go back to work on</button>
+              <input type="date" style={{ ...styles.input, width: 150, padding: "4px 8px" }} value={backDate} onChange={(e) => setBackDate(e.target.value)} />
+              <button type="button" style={{ ...recChip, borderColor: "#0F5E56", color: "#0F5E56", fontWeight: 600 }} onClick={addTupadTemplate}>TUPAD</button>
+            </div>
+            <input
+              style={{ ...styles.input, marginBottom: 6 }}
+              value={maintMeds}
+              onChange={(e) => setMaintMeds(e.target.value)}
+              placeholder="Maintenance meds for TUPAD line (optional) — e.g. Losartan 50mg once a day, Amlodipine 5mg once a day"
+            />
             <textarea style={{ ...styles.input, minHeight: 80, fontFamily: "inherit" }} value={recommendation} onChange={(e) => setRecommendation(e.target.value)} />
           </Field>
           <button
@@ -3759,7 +3794,7 @@ function MedCertSection({ certs, onAddCertificate, patient, clinicInfo, provider
               if (saving || (!reason.trim() && !assessment.trim())) return;
               run(
                 () => onAddCertificate({ examDate, reason: reason.trim(), assessment: assessment.trim(), recommendation: recommendation.trim() }),
-                () => { setReason(""); setAssessment(""); setRecommendation(""); setShowForm(false); }
+                () => { setReason(""); setAssessment(""); setRecommendation(""); setMaintMeds(""); setBackDate(""); setShowForm(false); }
               );
             }}
           >
@@ -4287,7 +4322,7 @@ function PrintableMedCert({ cert, patient, clinicInfo, provider }) {
       </div>
 
       <div style={{ textAlign: "right", fontSize: 16, margin: "8px 0 12px" }}>
-        <b>Date:</b> <Blank minWidth={170}>{fmtDate(issueDate)}</Blank>
+        <b>Date:</b> <Blank minWidth={170}>{cert.blank ? "" : fmtDate(issueDate)}</Blank>
       </div>
 
       <div style={printStylesHalf.certTitle}>MEDICAL CERTIFICATE</div>
@@ -4299,7 +4334,7 @@ function PrintableMedCert({ cert, patient, clinicInfo, provider }) {
           <Blank minWidth={48}>{age !== null ? age : ""}</Blank> years of age,{" "}
           <Blank minWidth={75}>{patient.sex || ""}</Blank> (sex), currently residing in{" "}
           <Blank minWidth={300}>{patient.address || ""}</Blank> consulted and was examined on{" "}
-          <Blank minWidth={150}>{fmtDate(cert.examDate)}</Blank> at {clinicInfo.name} for{" "}
+          <Blank minWidth={150}>{cert.blank ? "" : fmtDate(cert.examDate)}</Blank> at {clinicInfo.name} for{" "}
           <Blank minWidth={300}>{cert.reason || ""}</Blank>.
         </p>
       </div>
@@ -4713,6 +4748,139 @@ function getLabListTier(n) {
   if (n <= 24) return { cols: 2, font: 13, line: 1.2, gap: 4 };
   if (n <= 36) return { cols: 2, font: 11.5, line: 1.2, gap: 2 };
   return { cols: 2, font: 11, line: 1.2, gap: 0 };
+}
+
+
+/* ---------------- Blank Forms (printable blank prescription / certificate / lab request) ---------------- */
+function BlankFormsPage({ clinicInfo }) {
+  const [printing, setPrinting] = useState(null);
+  function doPrint(kind) {
+    setPrinting(kind);
+    setTimeout(() => window.print(), 60);
+  }
+  useEffect(() => {
+    function afterPrint() { setPrinting(null); }
+    window.addEventListener("afterprint", afterPrint);
+    return () => window.removeEventListener("afterprint", afterPrint);
+  }, []);
+  const forms = [
+    { kind: "rx", title: "Prescription", desc: "Blank Rx pad: clinic header, patient lines, Rx and open writing space, follow-up and signature. Prints on 5 x 7 in." },
+    { kind: "cert", title: "Medical Certificate", desc: "Blank certificate with fill-in blanks, Assessment/Impression and Recommendation lines, signature and dry-seal note. Prints on half an A4 sheet (landscape)." },
+    { kind: "lab", title: "Laboratory & Diagnostic Request", desc: "Blank request with the full test checklist (tick boxes) plus Xray, Ultrasound, CT-Scan and Others lines. Prints on 4 x 6 in or A6." },
+  ];
+  return (
+    <div>
+      <div style={styles.pageHeader}>
+        <h2 style={styles.h2}>Blank Forms</h2>
+      </div>
+      <div style={{ fontSize: 12.5, color: "#5B6B68", marginBottom: 14 }}>
+        Print empty copies of the clinic forms to fill in by hand (for example when the computer is down or for a walk-in).
+        Nothing here is saved to a patient record. Use the same printer settings as the normal forms.
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {forms.map((f) => (
+          <div key={f.kind} style={styles.card}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{f.title}</div>
+                <div style={{ fontSize: 12.5, color: "#5B6B68", marginTop: 3 }}>{f.desc}</div>
+              </div>
+              <button style={{ ...styles.primaryBtn, flexShrink: 0 }} onClick={() => doPrint(f.kind)}>
+                <FileText size={15} /> Print blank
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {printing === "rx" && <div id="rx-print-area"><PrintableBlankRx clinicInfo={clinicInfo} /></div>}
+      {printing === "cert" && <div id="cert-print-area"><PrintableMedCert cert={{ blank: true }} patient={{}} clinicInfo={clinicInfo} provider="" /></div>}
+      {printing === "lab" && <div id="lab-print-area"><PrintableBlankLab clinicInfo={clinicInfo} /></div>}
+    </div>
+  );
+}
+
+function PrintableBlankRx({ clinicInfo }) {
+  return (
+    <div style={printStylesRxA6.page}>
+      <div style={printStylesRxA6.headerRow}>
+        <div style={printStylesRxA6.logoCircle}>
+          <Stethoscope size={17} color="#0F5E56" />
+        </div>
+        <div style={printStylesRxA6.headerTextCol}>
+          <div style={printStylesRxA6.clinicName}>{clinicInfo.name}</div>
+          <div style={printStylesRxA6.clinicSub}>{clinicInfo.address}</div>
+          <div style={printStylesRxA6.clinicSub}>{clinicInfo.phone}</div>
+        </div>
+        <div style={printStylesRxA6.headerSpacer} />
+      </div>
+      <div style={printStylesRxA6.fieldsCol}>
+        <div style={{ ...printStylesRxA6.fieldLine, display: "flex", gap: 8, alignItems: "flex-end" }}>
+          <b>Name:</b><span style={{ flex: 1 }} />
+          <b>Age/Sex:</b><span style={{ width: 46 }} />
+          <b>Date:</b><span style={{ width: 62 }} />
+        </div>
+        <div style={printStylesRxA6.fieldLine}><b>Address:</b> &nbsp;</div>
+        <div style={printStylesRxA6.fieldLine}><b>Wt:</b> &nbsp;</div>
+      </div>
+      <div style={{ fontSize: 24, fontWeight: 800, color: "#555", margin: "5px 0 6px" }}>
+        R<span style={{ fontSize: "0.6em" }}>x</span>
+      </div>
+      <div style={{ height: "84mm" }} />
+      <div style={printStylesRxA6.footerRow}>
+        <div style={printStylesRxA6.followUp}>Follow-up: ________________, 20____</div>
+        <div style={printStylesRxA6.signatureRow}>
+          <div style={printStylesRxA6.signatureBlock}>
+            <div style={printStylesRxA6.signatureSpace} />
+            <div style={printStylesRxA6.signatureLine}>&nbsp;</div>
+            <div style={{ fontSize: 9 }}>Medical Doctor</div>
+            <div style={{ fontSize: 9 }}>License No. __________</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PrintableBlankLab({ clinicInfo }) {
+  const items = [...LAB_TEST_CHECKLIST, ...LAB_TEST_WITH_DETAIL.map((l) => (l === "Others" ? "Others: ________" : `${l}: ________`))];
+  const half = Math.ceil(items.length / 2);
+  const cols = [items.slice(0, half), items.slice(half)];
+  const blank = (w) => <span style={{ display: "inline-block", borderBottom: "1px solid #333", width: w, height: 12 }} />;
+  return (
+    <div style={printStylesLabA6.page}>
+      <div style={printStylesLabA6.headerRow}>
+        <div style={printStylesLabA6.logoCircle}>
+          <Stethoscope size={18} color="#0F5E56" />
+        </div>
+        <div style={printStylesLabA6.headerTextCol}>
+          <div style={printStylesLabA6.clinicName}>{clinicInfo.name}</div>
+          <div style={printStylesLabA6.clinicSub}>{clinicInfo.address}</div>
+          <div style={printStylesLabA6.clinicSub}>{clinicInfo.phone}</div>
+        </div>
+        <div style={printStylesLabA6.headerSpacer} />
+      </div>
+      <div style={printStylesLabA6.title}>LABORATORY AND DIAGNOSTIC REQUEST</div>
+      <div style={printStylesLabA6.fieldLine}><b>Name:</b> {blank(150)} &nbsp;<b>Date:</b> {blank(56)}</div>
+      <div style={printStylesLabA6.fieldLine}><b>Address:</b> {blank(222)}</div>
+      <div style={printStylesLabA6.fieldLine}><b>Age/Sex:</b> {blank(80)}</div>
+      <div style={printStylesLabA6.checklistWrap}>
+        {cols.map((col, ci) => (
+          <div key={ci} style={{ ...printStylesLabA6.checklistCol, fontSize: 10.5 }}>
+            {col.map((t) => (
+              <div key={t} style={printStylesLabA6.checkRow}>&#9633; {t}</div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+        <div style={printStylesLabA6.signatureBlock}>
+          <div style={{ height: 14 }} />
+          <div style={printStylesLabA6.signatureLine}>&nbsp;</div>
+          <div style={{ fontSize: 10.5 }}>License No. _____________</div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ---------------- Medications (editable, shared across the clinic) ---------------- */
