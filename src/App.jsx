@@ -1435,6 +1435,7 @@ export default function ClinicEMR() {
               }}
             />
           )}
+          {view === "rxreport" && <RxReportPage data={data} />}
           {view === "payments" && canViewPayments(currentUser) && (
             <PaymentsPage
               data={data}
@@ -1747,6 +1748,7 @@ function Sidebar({ view, setView, currentUser, onSignOut, showToast, pendingCoun
     { key: "registrations", label: "Registrations", icon: Inbox, badge: pendingCount },
     { key: "medications", label: "Medications", icon: Pill },
     { key: "templates", label: "Rx Templates", icon: Layers },
+    { key: "rxreport", label: "Rx Report", icon: FileText },
     { key: "blankforms", label: "Blank Forms", icon: ClipboardList },
     { key: "staff", label: "Staff", icon: UserRound },
   ];
@@ -5691,6 +5693,148 @@ function summarizeDay(rows, closing) {
 function csvCell(v) {
   const s = String(v ?? "");
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/* ---------------- Rx Report (read-only) ----------------
+   Searches prescriptions already loaded in memory (data.prescriptions). It never saves, never
+   touches the audit log, and does nothing until "Search" is pressed. */
+function RxReportPage({ data }) {
+  const shiftDays = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const [from, setFrom] = useState(() => shiftDays(90));
+  const [to, setTo] = useState(todayLocalISO);
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState(null); // null until Search is pressed
+
+  function runSearch() {
+    const q = query.trim().toLowerCase();
+    const names = new Map();
+    const byName = new Map();
+    const rows = [];
+    let rxCount = 0;
+    for (const rx of data.prescriptions || []) {
+      const day = localDateOfISO(rx.date);
+      if (day < from || day > to) continue;
+      let hit = false;
+      for (const m of rx.meds || []) {
+        const nm = (m && m.name) || "";
+        if (q && !nm.toLowerCase().includes(q)) continue;
+        hit = true;
+        rows.push({ day, patientId: rx.patientId, provider: rx.provider || "", med: nm, dosage: m.dosage || "", frequency: m.frequency || "", duration: m.duration || "" });
+        let t = byName.get(nm);
+        if (!t) { t = { name: nm, count: 0, patients: new Set(), last: "" }; byName.set(nm, t); }
+        t.count += 1;
+        t.patients.add(rx.patientId);
+        if (day > t.last) t.last = day;
+      }
+      if (hit) rxCount += 1;
+    }
+    if (rows.length) for (const p of data.patients || []) names.set(p.id, p.name);
+    rows.sort((a, b) => b.day.localeCompare(a.day));
+    const totals = [...byName.values()].map((t) => ({ name: t.name, count: t.count, patients: t.patients.size, last: t.last })).sort((a, b) => b.count - a.count);
+    setResult({ rows, totals, rxCount, names, q, from, to });
+  }
+
+  function exportCsv() {
+    if (!result) return;
+    const lines = [["Date", "Patient", "Doctor/Nurse", "Medicine", "Dosage", "Frequency", "Duration"].map(csvCell).join(",")];
+    for (const r of result.rows) lines.push([r.day, result.names.get(r.patientId) || "Unknown patient", r.provider, r.med, r.dosage, r.frequency, r.duration].map(csvCell).join(","));
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rx-report-${result.from}-to-${result.to}${result.q ? "-" + result.q.replace(/[^a-z0-9]+/g, "-") : ""}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const th = { textAlign: "left", fontSize: 10.5, color: "#5B6B68", textTransform: "uppercase", letterSpacing: 0.3, padding: "7px 5px", borderBottom: "1.5px solid #DCE3E1", fontWeight: 700, whiteSpace: "nowrap" };
+  const td = { padding: "8px 5px", borderBottom: "1px solid #EDF1F0", fontSize: 12.5, verticalAlign: "top" };
+  const MAX_ROWS = 300;
+
+  return (
+    <div>
+      <div style={styles.pageHeader}>
+        <h2 style={styles.h2}>Rx Report</h2>
+        {result && result.rows.length > 0 && (
+          <button style={styles.primaryBtn} onClick={exportCsv}><Download size={15} /> Export CSV</button>
+        )}
+      </div>
+      <div style={{ ...styles.card, padding: 14 }}>
+        <div style={{ fontSize: 12, color: "#5B6B68", marginBottom: 10 }}>
+          Search prescriptions already written in this clinic. Leave the medicine box empty to see the most prescribed medicines. This page only reads — it does not change any record.
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 10 }}>
+          <button style={styles.pillToggle} onClick={() => { setFrom(shiftDays(30)); setTo(todayLocalISO()); }}>Last 30 days</button>
+          <button style={styles.pillToggle} onClick={() => { setFrom(shiftDays(90)); setTo(todayLocalISO()); }}>Last 90 days</button>
+          <button style={styles.pillToggle} onClick={() => { setFrom(todayLocalISO().slice(0, 4) + "-01-01"); setTo(todayLocalISO()); }}>This year</button>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} style={{ ...styles.input, width: 160 }} />
+          <span style={{ color: "#8A9793", fontSize: 12.5 }}>to</span>
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} style={{ ...styles.input, width: 160 }} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") runSearch(); }}
+            placeholder="Medicine, e.g. clarithro"
+            style={{ ...styles.input, flex: 1, minWidth: 200 }}
+          />
+          <button style={styles.primaryBtn} onClick={runSearch}><Search size={15} /> Search</button>
+        </div>
+      </div>
+
+      {result && result.rows.length === 0 && (
+        <div style={styles.card}><EmptyState text={`No prescriptions found${result.q ? ` for “${result.q}”` : ""} from ${result.from} to ${result.to}.`} /></div>
+      )}
+
+      {result && result.rows.length > 0 && (
+        <>
+          <div style={styles.card}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "#12312D", marginBottom: 8 }}>
+              {result.rows.length} medicine line{result.rows.length === 1 ? "" : "s"} in {result.rxCount} prescription{result.rxCount === 1 ? "" : "s"} · {result.from} to {result.to}
+            </div>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr><th style={th}>Medicine</th><th style={{ ...th, textAlign: "right" }}>Times written</th><th style={{ ...th, textAlign: "right" }}>Patients</th><th style={th}>Last written</th></tr></thead>
+              <tbody>
+                {result.totals.slice(0, 60).map((t) => (
+                  <tr key={t.name}>
+                    <td style={td}>{t.name}</td>
+                    <td style={{ ...td, textAlign: "right", fontFamily: "IBM Plex Mono, monospace" }}>{t.count}</td>
+                    <td style={{ ...td, textAlign: "right", fontFamily: "IBM Plex Mono, monospace" }}>{t.patients}</td>
+                    <td style={td}>{t.last}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {result.totals.length > 60 && <div style={{ fontSize: 11.5, color: "#8A9793", marginTop: 6 }}>Showing the top 60 of {result.totals.length} medicines. Export CSV for everything.</div>}
+          </div>
+
+          {result.q && (
+            <div style={styles.card}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#12312D", marginBottom: 8 }}>Prescriptions (newest first)</div>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={th}>Date</th><th style={th}>Patient</th><th style={th}>Medicine</th><th style={th}>Dosage</th><th style={th}>Written by</th></tr></thead>
+                <tbody>
+                  {result.rows.slice(0, MAX_ROWS).map((r, i) => (
+                    <tr key={i}>
+                      <td style={{ ...td, whiteSpace: "nowrap" }}>{r.day}</td>
+                      <td style={td}>{result.names.get(r.patientId) || "Unknown patient"}</td>
+                      <td style={td}>{r.med}</td>
+                      <td style={td}>{[r.dosage, r.frequency, r.duration].filter(Boolean).join(" · ")}</td>
+                      <td style={td}>{r.provider}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {result.rows.length > MAX_ROWS && <div style={{ fontSize: 11.5, color: "#8A9793", marginTop: 6 }}>Showing the newest {MAX_ROWS} of {result.rows.length}. Export CSV for everything.</div>}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 function PaymentsPage({ data, persist, currentUser, showToast }) {
